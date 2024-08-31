@@ -1,0 +1,14 @@
+[package]
+name = "rust-n64"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1.0.86"
+bitvec = "1.0.1"
+byteorder = "1.5.0"
+env_logger = "0.11.5"
+log = "0.4.22"
+
+[profile.release]
+debug = true
