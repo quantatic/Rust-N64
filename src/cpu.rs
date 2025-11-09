@@ -2,18 +2,22 @@ use bitvec::{bitarr, bits, field::BitField, order::Msb0, slice::BitSlice, view::
 
 use crate::{
     bus::Bus,
-    r4300::{self, ImmediateInstruction, Instruction, Register, RegisterInstruction},
+    r4300::{
+        self, ImmediateInstruction, Instruction, Register, RegisterInstruction, LINK_REGISTER,
+    },
 };
 
 const POWER_ON_PC: u32 = 0xBFC00000;
 
 #[derive(Debug)]
 pub struct Cpu {
-    // GPRs and PC are actually 64-bit, but for now we assume we stay in 32-bit mode permanently.
-    // GPR 0 is always null, ensure we never accidentally set it.
     gprs: [u32; 32],
     cop_ctrs: [u32; 32],
+
     program_counter: u32,
+    hi: u32,
+    lo: u32,
+
     bus: Bus,
     /// If the delay slot has a pending jump, we execute the next instruction and _then_ perform the jump.
     delay_slot: Option<u32>,
@@ -24,7 +28,7 @@ impl Cpu {
         let register_idx = register.0;
 
         let result = self.gprs[usize::from(register_idx)];
-        log::debug!("reading value {result:08X} <- GPR {register:?}");
+        log::debug!("reading value {result:08X} <- GPR {register:02X?}");
 
         if register_idx == 0 {
             assert_eq!(result, 0);
@@ -36,7 +40,7 @@ impl Cpu {
     fn write_register(&mut self, register: Register, value: u32) {
         let register_idx = register.0;
 
-        log::debug!("writing value {value:08X} -> GPR {register:?}");
+        log::debug!("writing value {value:08X} -> GPR {register:02X?}");
         if register_idx != 0 {
             self.gprs[usize::from(register_idx)] = value;
         }
@@ -57,6 +61,9 @@ impl Cpu {
             gprs: [0u32; 32],
             cop_ctrs: [0u32; 32],
             program_counter: POWER_ON_PC,
+            hi: 0x00000000,
+            lo: 0x00000000,
+
             bus: Bus::new(),
             delay_slot: None,
         }
@@ -75,7 +82,7 @@ impl Cpu {
             panic!("failed to decode instruction with opcode {instruction_opcode:08X}");
         };
 
-        log::info!("decoded {decoded_instruction:08X?}");
+        log::info!("decoded {decoded_instruction:08X?} <- {instruction_opcode:08X}");
 
         self.execute(decoded_instruction);
 
@@ -83,12 +90,14 @@ impl Cpu {
         // instruction was the instruction in the delay slot. After this instruction is executed, we have completed the
         // delay slot, and therefore we actually execute the branch.
         if let Some(delay_slot_branch_address) = delay_slot {
+            log::debug!("had jump in delay slot, jumping to {delay_slot_branch_address:08X}");
             self.program_counter = delay_slot_branch_address
         } else {
             self.program_counter += 4;
         };
     }
 
+    // https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf
     pub fn execute(&mut self, instruction: Instruction) {
         match instruction {
             Instruction::RegisterInstruction(register_instruction) => {
@@ -112,7 +121,7 @@ impl Cpu {
                 register_source,
                 register_target,
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_addu(register_source, register_target, register_destination),
             RegisterInstruction::AND {
                 register_source,
                 register_target,
@@ -167,13 +176,15 @@ impl Cpu {
                 register_target,
                 register_destination,
             } => todo!(),
-            RegisterInstruction::JR { register_source } => todo!(),
+            RegisterInstruction::JR { register_source } => {
+                self.execute_register_jr(register_source)
+            }
             RegisterInstruction::MFHI {
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_mfhi(register_destination),
             RegisterInstruction::MFLO {
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_mflo(register_destination),
             RegisterInstruction::MTC0 {
                 register_target,
                 register_destination,
@@ -187,7 +198,7 @@ impl Cpu {
             RegisterInstruction::MULTU {
                 register_source,
                 register_target,
-            } => todo!(),
+            } => self.execute_register_multu(register_source, register_target),
             RegisterInstruction::NOR {
                 register_source,
                 register_target,
@@ -202,37 +213,32 @@ impl Cpu {
                 register_source,
                 register_target,
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_sltu(register_destination, register_source, register_target),
             RegisterInstruction::SRL {
                 shift_amount,
                 register_target,
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_srl(shift_amount, register_target, register_destination),
             RegisterInstruction::SRLV {
                 register_source,
                 register_target,
                 register_destination,
-            } => todo!(),
-            RegisterInstruction::XOR {
-                register_source,
-                register_target,
-                register_destination,
-            } => todo!(),
+            } => self.execute_register_srlv(register_destination, register_target, register_source),
             RegisterInstruction::OR {
                 register_source,
                 register_target,
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_or(register_destination, register_source, register_target),
             RegisterInstruction::SLL {
                 shift_amount,
                 register_target,
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_sll(shift_amount, register_target, register_destination),
             RegisterInstruction::SLLV {
                 register_source,
                 register_target,
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_sllv(register_destination, register_target, register_source),
             RegisterInstruction::SUB {
                 register_source,
                 register_target,
@@ -242,8 +248,27 @@ impl Cpu {
                 register_source,
                 register_target,
                 register_destination,
-            } => todo!(),
+            } => self.execute_register_subu(register_source, register_target, register_destination),
+            RegisterInstruction::XOR {
+                register_source,
+                register_target,
+                register_destination,
+            } => self.execute_register_xor(register_destination, register_source, register_target),
         }
+    }
+
+    fn execute_register_addu(
+        &mut self,
+        register_source: Register,
+        register_target: Register,
+        register_destination: Register,
+    ) {
+        let register_source_value = self.read_register(register_source);
+        let register_target_value = self.read_register(register_target);
+
+        let result_value = register_source_value.wrapping_add(register_target_value);
+
+        self.write_register(register_destination, result_value);
     }
 
     fn execute_register_and(
@@ -260,10 +285,157 @@ impl Cpu {
         self.write_register(register_destination, result_value);
     }
 
+    fn execute_register_jr(&mut self, register_source: Register) {
+        let register_source_value = self.read_register(register_source);
+
+        self.delay_slot = Some(register_source_value);
+    }
+
+    fn execute_register_mfhi(&mut self, register_destination: Register) {
+        self.write_register(register_destination, self.hi)
+    }
+
+    fn execute_register_mflo(&mut self, register_destination: Register) {
+        self.write_register(register_destination, self.lo)
+    }
+
     fn execute_register_mct0(&mut self, register_target: Register, register_destination: Register) {
         let data_to_write = self.read_register(register_target);
 
         self.write_cop_ctr(register_destination, data_to_write);
+    }
+
+    fn execute_register_multu(&mut self, register_source: Register, register_target: Register) {
+        let register_source_value = self.read_register(register_source);
+        let register_target_value = self.read_register(register_target);
+
+        let multiply_result = u64::from(register_source_value) * u64::from(register_target_value);
+
+        let lo_result = multiply_result as u32;
+        let hi_result = (multiply_result >> 32) as u32;
+
+        log::debug!("multiply {register_source_value:08X} * {register_target_value:08X} -> {multiply_result:016X} = ({hi_result:08X}, {lo_result:08X})");
+
+        self.lo = lo_result;
+        self.hi = hi_result;
+    }
+
+    fn execute_register_or(
+        &mut self,
+        register_destination: Register,
+        register_source: Register,
+        register_target: Register,
+    ) {
+        let register_source_value = self.read_register(register_source);
+        let register_target_value = self.read_register(register_target);
+
+        let result_value = register_source_value | register_target_value;
+
+        self.write_register(register_destination, result_value);
+    }
+
+    fn execute_register_sll(
+        &mut self,
+        shift_amount: u8,
+        register_target: Register,
+        register_destination: Register,
+    ) {
+        let register_target_value = self.read_register(register_target);
+        let shifted_value = register_target_value << shift_amount;
+
+        self.write_register(register_destination, shifted_value);
+    }
+
+    fn execute_register_sllv(
+        &mut self,
+        register_destination: Register,
+        register_target: Register,
+        register_source: Register,
+    ) {
+        let register_target_value = self.read_register(register_target);
+        let register_source_value = self.read_register(register_source);
+
+        let shift_amount = register_source_value & 0b1_1111; // Clamped to 31 via the low 5 bits.
+        assert!(shift_amount <= 31);
+
+        let result_value = register_target_value << shift_amount;
+
+        self.write_register(register_destination, result_value);
+    }
+
+    fn execute_register_sltu(
+        &mut self,
+        register_destination: Register,
+        register_source: Register,
+        register_target: Register,
+    ) {
+        let register_source_value = self.read_register(register_source);
+        let register_target_value = self.read_register(register_target);
+
+        let store_value = if register_source_value < register_target_value {
+            1
+        } else {
+            0
+        };
+
+        self.write_register(register_destination, store_value);
+    }
+
+    fn execute_register_srl(
+        &mut self,
+        shift_amount: u8,
+        register_target: Register,
+        register_destination: Register,
+    ) {
+        let register_target_value = self.read_register(register_target);
+        let shifted_value = register_target_value >> shift_amount;
+
+        self.write_register(register_destination, shifted_value);
+    }
+
+    fn execute_register_srlv(
+        &mut self,
+        register_destination: Register,
+        register_target: Register,
+        register_source: Register,
+    ) {
+        let register_target_value = self.read_register(register_target);
+        let register_source_value = self.read_register(register_source);
+
+        let shift_amount = register_source_value & 0b1_1111; // Clamped to 31 via the low 5 bits.
+        assert!(shift_amount <= 31);
+
+        let result_value = register_target_value >> shift_amount;
+
+        self.write_register(register_destination, result_value);
+    }
+
+    fn execute_register_subu(
+        &mut self,
+        register_source: Register,
+        register_target: Register,
+        register_destination: Register,
+    ) {
+        let register_source_value = self.read_register(register_source);
+        let register_target_value = self.read_register(register_target);
+
+        let result_value = register_source_value.wrapping_sub(register_target_value);
+
+        self.write_register(register_destination, result_value);
+    }
+
+    fn execute_register_xor(
+        &mut self,
+        register_destination: Register,
+        register_source: Register,
+        register_target: Register,
+    ) {
+        let register_source_value = self.read_register(register_source);
+        let register_target_value = self.read_register(register_target);
+
+        let result_value = register_source_value ^ register_target_value;
+
+        self.write_register(register_destination, result_value);
     }
 
     fn execute_immediate_instruction(&mut self, instruction: ImmediateInstruction) {
@@ -272,7 +444,7 @@ impl Cpu {
                 immediate,
                 register_source,
                 register_target,
-            } => todo!(),
+            } => self.execute_immediate_add(immediate, register_source, register_target),
             ImmediateInstruction::ADDIU {
                 immediate,
                 register_source,
@@ -296,62 +468,50 @@ impl Cpu {
             ImmediateInstruction::BGEZ {
                 offset,
                 register_source,
-                register_target,
-            } => todo!(),
+            } => self.execute_immediate_bgez(offset, register_source),
             ImmediateInstruction::BGEZAL {
                 offset,
                 register_source,
-                register_target,
-            } => todo!(),
+            } => self.execute_immediate_bgezal(offset, register_source),
             ImmediateInstruction::BGEZALL {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BGEZL {
                 offset,
                 register_source,
-                register_target,
-            } => todo!(),
+            } => self.execute_immediate_bgezl(offset, register_source),
             ImmediateInstruction::BGTZ {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BGTZL {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BLEZ {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BLEZL {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BLTZ {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BLTZAL {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BLTZALL {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BLTZL {
                 offset,
                 register_source,
-                register_target,
             } => todo!(),
             ImmediateInstruction::BNE {
                 offset,
@@ -410,6 +570,22 @@ impl Cpu {
         }
     }
 
+    fn execute_immediate_add(
+        &mut self,
+        immediate: u16,
+        register_source: Register,
+        register_target: Register,
+    ) {
+        let register_source_value = self.read_register(register_source) as i32;
+        let immediate_sign_extended = immediate as i16 as i32;
+
+        let result_value = register_source_value
+            .checked_add(immediate_sign_extended)
+            .expect("overflow occured");
+
+        self.write_register(register_target, result_value as u32);
+    }
+
     fn execute_immediate_addiu(
         &mut self,
         immediate: u16,
@@ -438,7 +614,7 @@ impl Cpu {
     }
 
     /// Helper method for non-"likely" branch-based instructions.
-    fn execute_generic_branch(&mut self, immediate: u16, taken: bool) {
+    fn execute_generic_branch_offset(&mut self, immediate: u16, taken: bool) {
         if taken {
             // The branch addresses of all the branch instructions are calculated by adding a 16-
             // bit offset (signed 64 bits shifted 2 bits to the left) to the address of the instruction
@@ -450,8 +626,24 @@ impl Cpu {
         }
     }
 
+    /// Helper method for non-"likely" branch-based instructions with link.
+    fn execute_generic_branch_offset_and_link(&mut self, immediate: u16, taken: bool) {
+        if taken {
+            // The branch addresses of all the branch instructions are calculated by adding a 16-
+            // bit offset (signed 64 bits shifted 2 bits to the left) to the address of the instruction
+            // in the delay slot. All the branch instructions generate one delay slot.
+            let jump_offset = (immediate as i16) << 2;
+            // The jump target is offset from the delay slot.
+            let jump_target = (self.program_counter + 4).wrapping_add(jump_offset as u32);
+            self.delay_slot = Some(jump_target);
+
+            // Link the instruction _after_ the delay slot.
+            self.write_register(LINK_REGISTER, self.program_counter + 8);
+        }
+    }
+
     /// Helper method for "likely" branch-based instructions.
-    fn execute_generic_branch_likely(&mut self, immediate: u16, taken: bool) {
+    fn execute_generic_branch_likely_offset(&mut self, immediate: u16, taken: bool) {
         if taken {
             // The branch addresses of all the branch instructions are calculated by adding a 16-
             // bit offset (signed 64 bits shifted 2 bits to the left) to the address of the instruction
@@ -475,7 +667,10 @@ impl Cpu {
         let register_source_value = self.read_register(register_source);
         let register_target_value = self.read_register(register_target);
 
-        self.execute_generic_branch(immediate, register_source_value == register_target_value);
+        self.execute_generic_branch_offset(
+            immediate,
+            register_source_value == register_target_value,
+        );
     }
 
     fn execute_immediate_beql(
@@ -487,10 +682,28 @@ impl Cpu {
         let register_source_value = self.read_register(register_source);
         let register_target_value = self.read_register(register_target);
 
-        self.execute_generic_branch_likely(
+        self.execute_generic_branch_likely_offset(
             immediate,
             register_source_value == register_target_value,
         );
+    }
+
+    fn execute_immediate_bgez(&mut self, immediate: u16, register_source: Register) {
+        let register_source_value = self.read_register(register_source);
+
+        self.execute_generic_branch_offset(immediate, (register_source_value as i32) >= 0);
+    }
+
+    fn execute_immediate_bgezal(&mut self, immediate: u16, register_source: Register) {
+        let register_source_value = self.read_register(register_source);
+
+        self.execute_generic_branch_offset_and_link(immediate, (register_source_value as i32) >= 0);
+    }
+
+    fn execute_immediate_bgezl(&mut self, immediate: u16, register_source: Register) {
+        let register_source_value = self.read_register(register_source);
+
+        self.execute_generic_branch_likely_offset(immediate, (register_source_value as i32) >= 0);
     }
 
     fn execute_immediate_bne(
@@ -502,7 +715,10 @@ impl Cpu {
         let register_source_value = self.read_register(register_source);
         let register_target_value = self.read_register(register_target);
 
-        self.execute_generic_branch(immediate, register_source_value != register_target_value);
+        self.execute_generic_branch_offset(
+            immediate,
+            register_source_value != register_target_value,
+        );
     }
 
     fn execute_immediate_bnel(
@@ -514,7 +730,7 @@ impl Cpu {
         let register_source_value = self.read_register(register_source);
         let register_target_value = self.read_register(register_target);
 
-        self.execute_generic_branch_likely(
+        self.execute_generic_branch_likely_offset(
             immediate,
             register_source_value != register_target_value,
         );

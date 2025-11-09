@@ -3,11 +3,14 @@ use bitvec::{
     ptr::{BitRef, Mut},
     view::BitView as _,
 };
+use byteorder::{BigEndian, ByteOrder};
 
 use crate::r4300::Register;
 
 #[derive(Debug)]
 pub struct Rsp {
+    dmem: [u8; 0x1000],
+    imem: [u8; 0x1000],
     sp_status: u16,
     rsp_interrupt_pending: bool,
 }
@@ -15,28 +18,81 @@ pub struct Rsp {
 impl Rsp {
     pub fn new() -> Rsp {
         Self {
-            sp_status: 0x0001,            // On power-up, this register contains 0x0001
+            dmem: [0x00; 0x1000],
+            imem: [0x00; 0x1000],
+            sp_status: 0x0001, // On power-up, this register contains 0x0001
             rsp_interrupt_pending: false, // controlled via status register, but not written directly via status register
         }
     }
 
-    pub fn read_register(&self, register: Register) -> u32 {
-        let register_value = match register {
-            Register(4) => u32::from(self.read_status()),
-            Register(5) => u32::from(self.get_dma_full()), // Report whether there is a pending DMA transfer (mirror of DMA_FULL bit of SP_STATUS)
-            Register(6) => u32::from(self.get_dma_busy()), // Report whether there is a DMA transfer in progress (mirror of DMA_BUSY bit of SP_STATUS)
-            _ => todo!("read RSP register {register:?}"),
-        };
-        log::debug!("reading value {register_value:08X} <- RSP {register:?}");
+    const RSP_DMEM_START: u32 = 0x04000000;
+    const RSP_DMEM_END: u32 = 0x04000FFF;
+    const RSP_IMEM_START: u32 = 0x04001000;
+    const RSP_IMEM_END: u32 = 0x04001FFF;
 
-        register_value
+    const RSP_DMA_SPADDR: u32 = 0x0404_0000;
+    const RSP_DMA_RAMADDR: u32 = 0x0404_0004;
+    const RSP_DMA_RDLEN: u32 = 0x0404_0008;
+    const RSP_DMA_RWLEN: u32 = 0x0404_000C;
+    const RSP_STATUS: u32 = 0x0404_0010;
+    const RSP_DMA_FULL: u32 = 0x0404_0014;
+    const RSP_DMA_BUSY: u32 = 0x0404_0018;
+    const RSP_SEMAPHORE: u32 = 0x0404_001C;
+
+    pub fn read_u32_physical(&self, address: u32) -> u32 {
+        let result = match address {
+            Self::RSP_DMEM_START..=Self::RSP_DMEM_END => {
+                let dmem_offset = address - Self::RSP_DMEM_START;
+                BigEndian::read_u32(&self.dmem[usize::try_from(dmem_offset).unwrap()..])
+            }
+            Self::RSP_IMEM_START..=Self::RSP_IMEM_END => {
+                let imem_offset = address - Self::RSP_IMEM_START;
+                BigEndian::read_u32(&self.imem[usize::try_from(imem_offset).unwrap()..])
+            }
+            Self::RSP_DMA_SPADDR => todo!("read DMA SPADDR"),
+            Self::RSP_DMA_RAMADDR => todo!("read DMA RAMADDR"),
+            Self::RSP_DMA_RDLEN => todo!("read DMA RDLEN"),
+            Self::RSP_DMA_RWLEN => todo!("read DMA RWLEN"),
+            Self::RSP_STATUS => u32::from(self.read_status()),
+            Self::RSP_DMA_FULL => u32::from(self.get_dma_full()),
+            Self::RSP_DMA_BUSY => u32::from(self.get_dma_busy()),
+            Self::RSP_SEMAPHORE => todo!("read RSP semaphore"),
+            _ => unimplemented!("read RSP {address:08X}"),
+        };
+
+        log::debug!("reading value {result:08X} <- RSP {address:08X}");
+        result
     }
 
-    pub fn write_register(&mut self, register: Register, value: u32) {
-        match register {
-            Register(4) => self.write_status(value),
-            _ => todo!("write RSP register {register:?}"),
-        };
+    pub fn write_u32_physical(&mut self, address: u32, value: u32) {
+        log::debug!("writing value {value:08X} -> RSP {address:08X}");
+        match address {
+            Self::RSP_DMEM_START..=Self::RSP_DMEM_END => {
+                let dmem_offset = address - Self::RSP_DMEM_START;
+                log::debug!("write {:08X} -> DMEM offset {:08X}", value, dmem_offset);
+                BigEndian::write_u32(
+                    &mut self.dmem[usize::try_from(dmem_offset).unwrap()..],
+                    value,
+                )
+            }
+            Self::RSP_IMEM_START..=Self::RSP_IMEM_END => {
+                let imem_offset = address - Self::RSP_IMEM_START;
+                log::debug!("write {:08X} -> IMEM offset {:08X}", value, imem_offset);
+                BigEndian::write_u32(
+                    &mut self.imem[usize::try_from(imem_offset).unwrap()..],
+                    value,
+                )
+            }
+            Self::RSP_DMA_SPADDR => todo!("write {value:08X} DMA SPADDR"),
+            Self::RSP_DMA_RAMADDR => todo!("write {value:08X} DMA RAMADDR"),
+            Self::RSP_DMA_RDLEN => todo!("write {value:08X} DMA RDLEN"),
+            Self::RSP_DMA_RWLEN => todo!("write {value:08X} DMA RWLEN"),
+            Self::RSP_STATUS => self.write_status(value),
+            Self::RSP_DMA_FULL => unimplemented!("write {value:08X} RSP DMA full"),
+            Self::RSP_DMA_BUSY => unimplemented!("write {value:08X} RSP DMA busy"),
+            Self::RSP_SEMAPHORE => todo!("write {value:08X} RSP semaphore"),
+            _ => unimplemented!("write {value:08X} RSP {address:08X}"),
+        }
     }
 }
 

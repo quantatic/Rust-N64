@@ -8,7 +8,8 @@ anyhow = "1.0.86"
 bitvec = "1.0.1"
 byteorder = "1.5.0"
 env_logger = "0.11.5"
-log = "0.4.22"
+log = { version = "0.4.22", features = [] }
 
 [profile.release]
 debug = true
+overflow-checks = true

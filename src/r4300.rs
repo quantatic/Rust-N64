@@ -3,6 +3,8 @@ use bitvec::{field::BitField as _, order::Msb0, view::BitView as _};
 #[derive(Debug)]
 pub struct Register(pub u8);
 
+pub const LINK_REGISTER: Register = Register(31);
+
 #[derive(Debug)]
 pub enum Instruction {
     RegisterInstruction(RegisterInstruction),
@@ -187,65 +189,55 @@ pub enum ImmediateInstruction {
         register_source: Register,
         register_target: Register,
     },
+    // Branch if greater than or equal to zero. Note that the docs on page 79 of https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf
+    // are wrong.
     BGEZ {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BGEZAL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BGEZALL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BGEZL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BGTZ {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BGTZL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BLEZ {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BLEZL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BLTZ {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BLTZAL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BLTZALL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BLTZL {
         offset: u16,
         register_source: Register,
-        register_target: Register,
     },
     BNE {
         offset: u16,
@@ -379,43 +371,35 @@ fn try_decode_immediate_instruction(opcode: u32) -> Option<Instruction> {
                 BGEZ_BRANCH_CONDITION_CODE => ImmediateInstruction::BGEZ {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
                 BGEZAL_BRANCH_CONDITION_CODE => ImmediateInstruction::BGEZAL {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
                 BGEZALL_BRANCH_CONDITION_CODE => ImmediateInstruction::BGEZALL {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
                 BGEZL_BRANCH_CONDITION_CODE => ImmediateInstruction::BGEZL {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
 
                 BLTZ_BRANCH_CONDITION_CODE => ImmediateInstruction::BLTZ {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
                 BLTZAL_BRANCH_CONDITION_CODE => ImmediateInstruction::BLTZAL {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
                 BLTZALL_BRANCH_CONDITION_CODE => ImmediateInstruction::BLTZALL {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
                 BLTZL_BRANCH_CONDITION_CODE => ImmediateInstruction::BLTZL {
                     offset: immediate,
                     register_source: Register(s_reg),
-                    register_target: Register(t_reg),
                 },
 
                 _ => return None,
@@ -539,7 +523,7 @@ fn try_decode_register_instruction(opcode: u32) -> Option<Instruction> {
                 register_destination: Register(d_reg),
                 register_target: Register(t_reg),
             },
-            AND_FUNCTION_CODE => RegisterInstruction::ADD {
+            AND_FUNCTION_CODE => RegisterInstruction::AND {
                 register_source: Register(s_reg),
                 register_destination: Register(d_reg),
                 register_target: Register(t_reg),

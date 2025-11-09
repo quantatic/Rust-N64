@@ -1,0 +1,17 @@
+# RCP
+
+Most memory accesses (to Peripheral Interface, Serial Interface, etc.) go through this.
+
+## RDP
+
+https://n64brew.dev/wiki/Reality_Display_Processor
+
+Reality Display Processor. Sent rendering commands via DMA. DMA can occur from one of two locations: RDRAM or DMEM (XBUS).
+
+## RSP
+
+Reality Signal Processor. R4300 core (with slightly modified instructions), responsible for rendering calculations (lighting, vertex, etc.)
+
+### DMEM
+
+Data memory, usable by the RSP. Can DMA <-> RDRAM. Can be used as source for DMAs to RDP command buffer (XBUS).
